@@ -27,6 +27,7 @@ const {
   buildNextScreeningHistory,
 } = require("../utils/screeningHistory");
 const { validateSubmissionAgainstRound } = require("../utils/roundRequirements");
+const { groupSubmissions } = require("../utils/submissionAnalytics");
 const { sendMailHelper } = require("../utils/emailService");
 const {
   getRegistrationSeatCount,
@@ -1267,8 +1268,10 @@ router.get("/event/:eventId/analytics", protect, authorize("organizer", "admin")
       return next(new AppError("Not authorized.", 403));
     }
     
-    const all = await Submission.find({ event: req.params.eventId });
-    
+    const all = await Submission.find({ event: req.params.eventId })
+      .populate("round", "name")
+      .populate("track", "name");
+
     // Daily submission trend (last 14 days)
     const now = new Date();
     const dailyMap = {};
@@ -1307,7 +1310,9 @@ router.get("/event/:eventId/analytics", protect, authorize("organizer", "admin")
         avgScore: scored.length ? Math.round(scored.reduce((s, sub) => s + sub.aiScore, 0) / scored.length) : 0,
         dailyTrend,
         statusBreakdown,
-        scoreBuckets
+        scoreBuckets,
+        groupedByRound: groupSubmissions(all, "round"),
+        groupedByTrack: groupSubmissions(all, "track")
       }
     });
   } catch (err) { next(err); }
