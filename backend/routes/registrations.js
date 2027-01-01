@@ -11,6 +11,7 @@ const {
   parsePaginationQuery,
 } = require("../utils/pagination");
 const emailService = require("../utils/emailService");
+const rateLimit = require("express-rate-limit");
 const {
   normalizeEmail,
   isObjectIdLike,
@@ -34,6 +35,26 @@ const {
   promoteWaitlistedInSession,
   runInEventTransaction,
 } = require("../utils/waitlistService");
+
+// Check in Route Rate Limiter (event day roster reads, writes and export in
+// production). The ceiling stays generous because a whole venue can share
+// one public IP while volunteers check attendees in.
+const checkInLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  max: 600, // 600 check in requests per IP per window in production
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: (req) => {
+    if (process.env.NODE_ENV !== "production") return true;
+    const ip = req.ip || req.connection?.remoteAddress || "";
+    return ip === "127.0.0.1" || ip === "::1" || ip.includes("127.0.0.1");
+  },
+  message: {
+    success: false,
+    message: "Too many check in requests. Please try again after 15 minutes.",
+  },
+});
+
 
 /**
  * Returns why an event cannot take registrations right now, or null when it is open.
@@ -919,6 +940,7 @@ function parseRosterStatus(req, next) {
 // @desc    Paginated attendance roster with checked in filters
 router.get(
   "/event/:eventId/check-in/roster",
+  checkInLimiter,
   protect,
   async (req, res, next) => {
     try {
@@ -961,6 +983,7 @@ router.get(
 // @desc    Export the attendance roster as CSV
 router.get(
   "/event/:eventId/check-in/export",
+  checkInLimiter,
   protect,
   async (req, res, next) => {
     try {
@@ -990,7 +1013,7 @@ router.get(
 // @route   POST /api/registrations/event/:eventId/check-in
 // @desc    Check one attendee in. Repeated requests are idempotent and the
 //          first actor and time are kept.
-router.post("/event/:eventId/check-in", protect, async (req, res, next) => {
+router.post("/event/:eventId/check-in", checkInLimiter, protect, async (req, res, next) => {
   try {
     const event = await loadEventForCheckIn(req, res, next);
     if (!event) return;
@@ -1070,7 +1093,7 @@ router.post("/event/:eventId/check-in", protect, async (req, res, next) => {
 
 // @route   DELETE /api/registrations/event/:eventId/check-in
 // @desc    Undo one attendee check in. Undoing twice is idempotent.
-router.delete("/event/:eventId/check-in", protect, async (req, res, next) => {
+router.delete("/event/:eventId/check-in", checkInLimiter, protect, async (req, res, next) => {
   try {
     const event = await loadEventForCheckIn(req, res, next);
     if (!event) return;
@@ -1105,6 +1128,7 @@ router.delete("/event/:eventId/check-in", protect, async (req, res, next) => {
 // @desc    Authorize a check in volunteer by email (event owner or admin)
 router.post(
   "/event/:eventId/check-in/volunteers",
+  checkInLimiter,
   protect,
   authorize("organizer", "admin"),
   async (req, res, next) => {
@@ -1154,6 +1178,7 @@ router.post(
 // @desc    Remove a check in volunteer (event owner or admin)
 router.delete(
   "/event/:eventId/check-in/volunteers/:email",
+  checkInLimiter,
   protect,
   authorize("organizer", "admin"),
   async (req, res, next) => {
