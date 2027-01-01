@@ -20,6 +20,10 @@ A volunteer can be authorized by email before their first sign in. Volunteer
 access covers check in, undo, roster and export for that one event only, and
 volunteers cannot change the volunteer list.
 
+Every check in endpoint is rate limited in production, following the same
+pattern as the auth and AI generation limiters, with a generous ceiling so a
+venue sharing one public IP can still check attendees in.
+
 ## Roster and export
 
 - `GET /api/registrations/event/:eventId/check-in/roster`
