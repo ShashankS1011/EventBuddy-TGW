@@ -278,8 +278,12 @@ function createScheduledEmailDispatcher(options = {}) {
         sentAt: recipient.sentAt || null,
       }));
 
-      // Freeze the target list before the first delivery so recovery resumes the same dispatch.
-      if (recipients.length === 0) {
+      // Recovery uses the saved audience. A manual retry may refresh it when
+      // every recipient was skipped and no messages were sent.
+      const retryingSkippedAudience = source === "manual" &&
+        recipients.length > 0 &&
+        recipients.every((recipient) => recipient.status === "skipped");
+      if (recipients.length === 0 || retryingSkippedAudience) {
         recipients = normalizeRecipients(await resolve(email));
         await renewLease();
 
@@ -288,6 +292,7 @@ function createScheduledEmailDispatcher(options = {}) {
             $set: {
               // Zero resolved recipients is not a successful delivery.
               status: "no_recipients",
+              deliveryRecipients: [],
               nextAttemptAt: null,
               sentAt: null,
               sentCount: 0,
