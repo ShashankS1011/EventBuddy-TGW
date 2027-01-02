@@ -56,9 +56,9 @@ const getAnnouncementAudiencesForUser = async (event, user) => {
       event: event._id,
       $or: [
         { participant: authUser._id },
-        { "teamMembers.user": authUser._id },
+        { teamMembers: { $elemMatch: { user: authUser._id, status: "accepted" } } },
         ...(authUser.email
-          ? [{ "teamMembers.email": authUser.email.toLowerCase() }]
+          ? [{ teamMembers: { $elemMatch: { user: null, email: authUser.email.toLowerCase(), status: "accepted" } } }]
           : []),
       ],
       status: "registered",
