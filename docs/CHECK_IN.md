@@ -51,3 +51,5 @@ venue sharing one public IP can still check attendees in.
   - Ineligible attendees return `409`.
 - `DELETE /api/registrations/event/:eventId/check-in` with the same body
   - Removes the attendance record. Undoing twice is idempotent.
+
+Roster filtering, sorting, pagination and summary counts run in a MongoDB aggregation. The CSV export streams rows from an aggregation cursor. Neither endpoint loads every registration for the event into memory.
