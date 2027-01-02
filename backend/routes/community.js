@@ -678,7 +678,10 @@ const MAX_POLL_OPTION_LENGTH = 100;
  * midnight, while date-time values must carry `Z` or an explicit UTC offset
  * so the stored instant never depends on the server's local timezone.
  */
-function validatePollPayload({ question, options, expiresAt }) {
+function validatePollPayload(
+  { question, options, expiresAt },
+  { now = Date.now() } = {}
+) {
   if (typeof question !== "string" || !question.trim()) {
     return { error: "Poll question is required." };
   }
@@ -728,6 +731,10 @@ function validatePollPayload({ question, options, expiresAt }) {
           "Invalid expiresAt: must be a valid date; date-time values must include Z or an explicit UTC offset.",
       };
     }
+    const referenceNow = now instanceof Date ? now.getTime() : now;
+    if (candidate.getTime() <= referenceNow) {
+      return { error: "Invalid expiresAt: must be in the future." };
+    }
     parsedExpiresAt = candidate;
   }
 
@@ -757,7 +764,11 @@ router.post(
         return next(new AppError(access.reason, access.status || 403));
       }
 
-      const validated = validatePollPayload({ question, options, expiresAt });
+      const requestNow = Date.now();
+      const validated = validatePollPayload(
+        { question, options, expiresAt },
+        { now: requestNow }
+      );
       if (validated.error) {
         return next(new AppError(validated.error, 400));
       }
@@ -1065,5 +1076,7 @@ router.post("/polls/:pollId/vote", protect, async (req, res, next) => {
     next(err);
   }
 });
+
+router.validatePollPayload = validatePollPayload;
 
 module.exports = router;
