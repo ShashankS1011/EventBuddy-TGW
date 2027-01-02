@@ -197,6 +197,200 @@ function paginateRows(rows, { page = 1, limit = 20 } = {}) {
 
 // Prefix formula like values so spreadsheet applications treat
 // participant supplied text as text, matching the form export behaviour.
+
+/**
+ * Database level roster pipeline. Attendees are expanded, filtered,
+ * sorted and paginated inside MongoDB, so a roster request never loads
+ * every registration for the event into Node.js memory. The facet also
+ * returns the unfiltered summary and the filtered count in one query.
+ */
+function rosterAttendeeStages(eventId) {
+  const teamAttendees = {
+    $map: {
+      input: {
+        $filter: {
+          input: { $ifNull: ["$teamMembers", []] },
+          as: "member",
+          cond: { $eq: ["$$member.status", "accepted"] },
+        },
+      },
+      as: "member",
+      in: {
+        attendeeKey: {
+          $cond: [
+            { $ifNull: ["$$member._id", false] },
+            { $toString: "$$member._id" },
+            { $toLower: { $trim: { input: { $ifNull: ["$$member.email", ""] } } } },
+          ],
+        },
+        name: { $ifNull: ["$$member.name", ""] },
+        email: { $toLower: { $trim: { input: { $ifNull: ["$$member.email", ""] } } } },
+      },
+    },
+  };
+  const dedupedTeamAttendees = {
+    $reduce: {
+      input: {
+        $filter: {
+          input: teamAttendees,
+          as: "attendee",
+          cond: { $ne: ["$$attendee.attendeeKey", ""] },
+        },
+      },
+      initialValue: [],
+      in: {
+        $cond: [
+          { $in: ["$$this.attendeeKey", "$$value.attendeeKey"] },
+          "$$value",
+          { $concatArrays: ["$$value", ["$$this"]] },
+        ],
+      },
+    },
+  };
+  return [
+    { $match: { event: eventId, status: "registered" } },
+    {
+      $lookup: {
+        from: "users",
+        localField: "participant",
+        foreignField: "_id",
+        as: "participantDoc",
+      },
+    },
+    {
+      $addFields: {
+        attendees: {
+          $cond: [
+            { $eq: ["$registrationType", "team"] },
+            dedupedTeamAttendees,
+            {
+              $cond: [
+                { $ifNull: ["$participant", false] },
+                [
+                  {
+                    attendeeKey: { $toString: "$participant" },
+                    name: { $ifNull: [{ $arrayElemAt: ["$participantDoc.name", 0] }, ""] },
+                    email: {
+                      $toLower: {
+                        $trim: {
+                          input: { $ifNull: [{ $arrayElemAt: ["$participantDoc.email", 0] }, ""] },
+                        },
+                      },
+                    },
+                  },
+                ],
+                [],
+              ],
+            },
+          ],
+        },
+      },
+    },
+    { $unwind: "$attendees" },
+    {
+      $addFields: {
+        checkInRecord: {
+          $arrayElemAt: [
+            {
+              $filter: {
+                input: { $ifNull: ["$checkIns", []] },
+                as: "record",
+                cond: { $eq: ["$$record.attendeeKey", "$attendees.attendeeKey"] },
+              },
+            },
+            0,
+          ],
+        },
+      },
+    },
+    {
+      $project: {
+        _id: 0,
+        registrationId: { $toString: "$_id" },
+        attendeeKey: "$attendees.attendeeKey",
+        name: "$attendees.name",
+        email: "$attendees.email",
+        registrationType: { $ifNull: ["$registrationType", "solo"] },
+        teamName: { $ifNull: ["$teamName", ""] },
+        registrationStatus: "$status",
+        checkedIn: { $cond: [{ $ifNull: ["$checkInRecord", false] }, true, false] },
+        checkedInAt: { $ifNull: ["$checkInRecord.checkedInAt", null] },
+        checkedInBy: {
+          $cond: [
+            { $ifNull: ["$checkInRecord.checkedInBy", false] },
+            { $toString: "$checkInRecord.checkedInBy" },
+            null,
+          ],
+        },
+      },
+    },
+  ];
+}
+
+function rosterStatusMatch(status) {
+  if (status === "checked-in") return [{ $match: { checkedIn: true } }];
+  if (status === "not-checked-in") return [{ $match: { checkedIn: false } }];
+  return [];
+}
+
+const ROSTER_SORT = { name: 1, email: 1, attendeeKey: 1 };
+
+function buildRosterPipeline(eventId, { status = "all", page = 1, limit = 20 } = {}) {
+  const skip = Math.max(0, (page - 1) * limit);
+  return [
+    ...rosterAttendeeStages(eventId),
+    {
+      $facet: {
+        rows: [
+          ...rosterStatusMatch(status),
+          { $sort: ROSTER_SORT },
+          { $skip: skip },
+          { $limit: limit },
+        ],
+        filteredCount: [...rosterStatusMatch(status), { $count: "count" }],
+        summary: [
+          {
+            $group: {
+              _id: null,
+              totalAttendees: { $sum: 1 },
+              checkedIn: { $sum: { $cond: ["$checkedIn", 1, 0] } },
+            },
+          },
+        ],
+      },
+    },
+  ];
+}
+
+function buildRosterExportPipeline(eventId, { status = "all" } = {}) {
+  return [
+    ...rosterAttendeeStages(eventId),
+    ...rosterStatusMatch(status),
+    { $sort: ROSTER_SORT },
+  ];
+}
+
+function formatRosterPage(facetResult = {}, { page = 1, limit = 20 } = {}) {
+  const totalCount = facetResult.filteredCount?.[0]?.count || 0;
+  const totalPages = Math.ceil(totalCount / limit);
+  const summaryRow = facetResult.summary?.[0] || {};
+  const totalAttendees = summaryRow.totalAttendees || 0;
+  const checkedIn = summaryRow.checkedIn || 0;
+  return {
+    rows: page > totalPages && totalCount > 0 ? [] : facetResult.rows || [],
+    summary: {
+      totalAttendees,
+      checkedIn,
+      notCheckedIn: totalAttendees - checkedIn,
+    },
+    totalCount,
+    totalPages,
+    currentPage: page,
+    limit,
+    hasMore: page < totalPages,
+  };
+}
+
 const sanitizeCsvValue = (value) => {
   const text = value === undefined || value === null ? "" : String(value);
   return /^[\s\uFEFF]*[=+\-@]/u.test(text) ? "'" + text : text;
@@ -209,6 +403,20 @@ const csvDate = (value) => {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? "" : date.toISOString();
 };
+
+const ROSTER_CSV_HEADER = [
+  "Name", "Email", "Registration Type", "Team Name", "Registration Status",
+  "Checked In", "Checked In At", "Checked In By", "Registration ID", "Attendee Key",
+];
+
+function rosterRowToCsvLine(row) {
+  return [
+    row.name, row.email, row.registrationType, row.teamName,
+    row.registrationStatus, row.checkedIn ? "yes" : "no",
+    csvDate(row.checkedInAt), row.checkedInBy || "",
+    row.registrationId, row.attendeeKey,
+  ].map(csvCell).join(",");
+}
 
 function rosterToCsv(rows) {
   const header = [
@@ -257,6 +465,11 @@ module.exports = {
   buildUndoUpdate,
   buildRoster,
   paginateRows,
+  buildRosterPipeline,
+  buildRosterExportPipeline,
+  formatRosterPage,
+  ROSTER_CSV_HEADER,
+  rosterRowToCsvLine,
   rosterToCsv,
   ROSTER_STATUSES,
 };
