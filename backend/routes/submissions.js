@@ -60,6 +60,23 @@ const belongsToEvent = async (Model, id, eventId) =>
   isObjectIdOrHexString(id) &&
   (await Model.exists({ _id: { $eq: id }, event: eventId })) !== null;
 
+async function buildEventSubmissionFilter(eventId, { roundId = "", trackId = "" }) {
+  const filter = { event: eventId };
+  if (roundId !== "") {
+    if (!(await belongsToEvent(Round, roundId, eventId))) {
+      throw new AppError("Invalid round for this event.", 400);
+    }
+    filter.round = { $eq: roundId };
+  }
+  if (trackId !== "") {
+    if (!(await belongsToEvent(Track, trackId, eventId))) {
+      throw new AppError("Invalid track for this event.", 400);
+    }
+    filter.track = { $eq: trackId };
+  }
+  return filter;
+}
+
 // Lazy load export libraries
 let ExcelJS = null;
 let PDFDocument = null;
@@ -627,9 +644,7 @@ router.post(
 
       const eligibleMatchedIds = [
         ...new Set(
-          (shortlistResult.shortlistedIds || [])
-            .map((id) => id.toString())
-            .filter((id) => eligibleIdSet.has(id))
+          shortlistResult.shortlistedIds.filter((id) => eligibleIdSet.has(id))
         ),
       ];
 
@@ -854,17 +869,7 @@ router.get(
       }
       const { page, limit, skip } = pagination;
 
-      const { roundId = "", trackId = "" } = req.query;
-      if (roundId !== "" && !(await belongsToEvent(Round, roundId, event._id))) {
-        return next(new AppError("Invalid round for this event.", 400));
-      }
-      if (trackId !== "" && !(await belongsToEvent(Track, trackId, event._id))) {
-        return next(new AppError("Invalid track for this event.", 400));
-      }
-
-      const filter = { event: event._id };
-      if (roundId) filter.round = { $eq: roundId };
-      if (trackId) filter.track = { $eq: trackId };
+      const filter = await buildEventSubmissionFilter(event._id, req.query);
 
       const totalCount = await Submission.countDocuments(filter);
       const submissions = await Submission.find(filter)
@@ -1099,7 +1104,8 @@ router.get(
         return next(new AppError("Not authorized to export data.", 403));
       }
 
-      const submissions = await Submission.find({ event: req.params.eventId })
+      const filter = await buildEventSubmissionFilter(event._id, req.query);
+      const submissions = await Submission.find(filter)
         .populate("participant", "name email")
         .populate("track", "name");
 
@@ -1141,11 +1147,12 @@ router.get(
         return next(new AppError("Not authorized to export data.", 403));
       }
 
+      const filter = await buildEventSubmissionFilter(event._id, req.query);
       if (!ExcelJS) {
         ExcelJS = require("exceljs");
       }
 
-      const submissions = await Submission.find({ event: req.params.eventId })
+      const submissions = await Submission.find(filter)
         .populate("participant", "name email")
         .populate("track", "name");
 
@@ -1208,11 +1215,12 @@ router.get(
         return next(new AppError("Not authorized to export data.", 403));
       }
 
+      const filter = await buildEventSubmissionFilter(event._id, req.query);
       if (!PDFDocument) {
         PDFDocument = require("pdfkit");
       }
 
-      const submissions = await Submission.find({ event: req.params.eventId, shortlistStatus: "shortlisted" })
+      const submissions = await Submission.find({ ...filter, shortlistStatus: "shortlisted" })
         .populate("participant", "name email")
         .populate("track", "name");
 
@@ -1233,7 +1241,7 @@ router.get(
       doc.moveDown();
 
       if (submissions.length === 0) {
-        doc.fontSize(12).fillColor("#ef4444").text("No submissions have been added to the shortlist yet.");
+        doc.fontSize(12).fillColor("#ef4444").text("No shortlisted submissions match this export.");
       } else {
         submissions.forEach((sub, index) => {
           doc.fontSize(12).fillColor("#8b5cf6").text(`${index + 1}. ${sub.projectTitle}`);
