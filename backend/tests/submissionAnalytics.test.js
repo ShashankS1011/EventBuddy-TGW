@@ -81,3 +81,33 @@ test("unscored submissions keep a zero average and null score bounds", () => {
   assert.equal(group.minScore, null);
   assert.equal(group.maxScore, null);
 });
+
+const {
+  buildSubmissionAnalyticsPipeline,
+  formatSubmissionAnalytics,
+} = require("../utils/submissionAnalytics");
+
+test("analytics pipeline aggregates grouped round and track facets in MongoDB", () => {
+  const pipeline = buildSubmissionAnalyticsPipeline("event-1", new Date("2027-01-02T00:00:00Z"));
+  const text = JSON.stringify(pipeline);
+  assert.match(text, /"from":"rounds"/);
+  assert.match(text, /"from":"tracks"/);
+  const facet = pipeline.find((stage) => stage.$facet).$facet;
+  assert.ok(facet.groupedByRound);
+  assert.ok(facet.groupedByTrack);
+  assert.ok(facet.totals && facet.dailyTrend && facet.statusBreakdown && facet.scoreBuckets);
+});
+
+test("formatSubmissionAnalytics formats grouped facets with Unassigned last", () => {
+  const analytics = formatSubmissionAnalytics({
+    totals: [{ total: 3, screened: 2, shortlisted: 1, scoreSum: 140 }],
+    groupedByRound: [
+      { _id: { id: null, name: "Unassigned" }, total: 2, screened: 1, shortlisted: 0, scoreSum: 40, minScore: 40, maxScore: 40 },
+      { _id: { id: "r1", name: "Final" }, total: 1, screened: 1, shortlisted: 1, scoreSum: 100, minScore: 100, maxScore: 100 },
+    ],
+    groupedByTrack: [],
+  }, new Date("2027-01-02T00:00:00Z"));
+  assert.equal(analytics.avgScore, 70);
+  assert.deepEqual(analytics.groupedByRound.map((g) => [g.name, g.avgScore]), [["Final", 100], ["Unassigned", 40]]);
+  assert.deepEqual(analytics.groupedByTrack, []);
+});
