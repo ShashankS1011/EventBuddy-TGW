@@ -297,3 +297,31 @@ describe("check in roster and export", () => {
     assert.ok(csv.endsWith("\r\n"));
   });
 });
+
+const {
+  buildRosterPipeline,
+  buildRosterExportPipeline,
+  formatRosterPage,
+} = require("../utils/checkIn");
+
+test("roster pipeline paginates and summarises inside MongoDB", () => {
+  const pipeline = buildRosterPipeline("event-1", { status: "not-checked-in", page: 3, limit: 20 });
+  const facet = pipeline.find((stage) => stage.$facet).$facet;
+  assert.deepEqual(facet.rows.slice(-2), [{ $skip: 40 }, { $limit: 20 }]);
+  assert.deepEqual(facet.rows[0], { $match: { checkedIn: false } });
+  assert.ok(facet.summary && facet.filteredCount);
+  assert.match(JSON.stringify(pipeline), /"from":"users"/);
+  const exportPipeline = buildRosterExportPipeline("event-1", { status: "checked-in" });
+  assert.equal(exportPipeline.some((stage) => stage.$skip || stage.$limit), false);
+});
+
+test("formatRosterPage derives summary and pagination metadata", () => {
+  const page = formatRosterPage({
+    rows: [{ attendeeKey: "a" }],
+    filteredCount: [{ count: 41 }],
+    summary: [{ totalAttendees: 50, checkedIn: 9 }],
+  }, { page: 3, limit: 20 });
+  assert.equal(page.totalPages, 3);
+  assert.equal(page.hasMore, false);
+  assert.deepEqual(page.summary, { totalAttendees: 50, checkedIn: 9, notCheckedIn: 41 });
+});
