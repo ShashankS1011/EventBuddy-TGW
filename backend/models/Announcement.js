@@ -152,4 +152,7 @@ announcementSchema.index({
   "emailDelivery.processingLeaseUntil": 1,
 });
 
+// Serves the pinned-first, newest-first feed pages without an in-memory sort.
+announcementSchema.index({ event: 1, isPinned: -1, createdAt: -1, _id: -1 });
+
 module.exports = mongoose.model("Announcement", announcementSchema);
