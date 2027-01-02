@@ -1,4 +1,5 @@
 const express = require("express");
+const mongoose = require("mongoose");
 const router = express.Router();
 const Registration = require("../models/Registration");
 const Event = require("../models/Event");
@@ -22,9 +23,11 @@ const {
   isEventOwnerOrAdmin,
   buildCheckInUpdate,
   buildUndoUpdate,
-  buildRoster,
-  paginateRows,
-  rosterToCsv,
+  buildRosterPipeline,
+  buildRosterExportPipeline,
+  formatRosterPage,
+  ROSTER_CSV_HEADER,
+  rosterRowToCsvLine,
   ROSTER_STATUSES,
 } = require("../utils/checkIn");
 const { withdrawIneligibleSeekers } = require("../utils/matchingEligibility");
@@ -129,7 +132,7 @@ router.post(
   authorize("participant"),
   async (req, res, next) => {
     try {
-      const event = await Event.findById(req.params.eventId);
+      const event = await Event.findById(new mongoose.Types.ObjectId(req.params.eventId));
       if (!event) {
         return next(new AppError("Event not found.", 404));
       }
@@ -886,7 +889,7 @@ async function loadEventForCheckIn(req, res, next, { ownerOnly = false } = {}) {
     next(new AppError("Event not found.", 404));
     return null;
   }
-  const event = await Event.findById(req.params.eventId);
+  const event = await Event.findById(new mongoose.Types.ObjectId(req.params.eventId));
   if (!event) {
     next(new AppError("Event not found.", 404));
     return null;
@@ -899,13 +902,6 @@ async function loadEventForCheckIn(req, res, next, { ownerOnly = false } = {}) {
     return null;
   }
   return event;
-}
-
-async function loadCheckInRegistrations(eventId) {
-  return Registration.find({ event: eventId, status: "registered" })
-    .populate("participant", "name email")
-    .sort({ registeredAt: 1, _id: 1 })
-    .lean();
 }
 
 function parseRosterStatus(req, next) {
@@ -940,19 +936,15 @@ router.get(
       });
       if (pagination.error) return next(new AppError(pagination.error, 400));
 
-      const registrations = await loadCheckInRegistrations(event._id);
-      const allRows = buildRoster(registrations);
-      const filtered = buildRoster(registrations, { status });
-      const page = paginateRows(filtered, pagination);
+      const [facetResult] = await Registration.aggregate(
+        buildRosterPipeline(event._id, { status, ...pagination })
+      ).collation({ locale: "en", strength: 2 });
+      const page = formatRosterPage(facetResult, pagination);
 
       res.status(200).json({
         success: true,
         roster: page.rows,
-        summary: {
-          totalAttendees: allRows.length,
-          checkedIn: allRows.filter((row) => row.checkedIn).length,
-          notCheckedIn: allRows.filter((row) => !row.checkedIn).length,
-        },
+        summary: page.summary,
         totalCount: page.totalCount,
         totalPages: page.totalPages,
         currentPage: page.currentPage,
@@ -978,8 +970,6 @@ router.get(
       const status = parseRosterStatus(req, next);
       if (!status) return;
 
-      const registrations = await loadCheckInRegistrations(event._id);
-      const rows = buildRoster(registrations, { status });
       const safeEventId = String(event._id).replace(/[^a-zA-Z0-9_-]/g, "");
 
       res.status(200);
@@ -989,7 +979,16 @@ router.get(
         `attachment; filename="check-in-roster-${safeEventId || "event"}.csv"`
       );
       res.setHeader("Cache-Control", "private, no-store");
-      res.send(rosterToCsv(rows));
+      res.write(ROSTER_CSV_HEADER.map((cell) => `"${cell}"`).join(",") + "\r\n");
+      const cursor = Registration.aggregate(
+        buildRosterExportPipeline(event._id, { status })
+      )
+        .collation({ locale: "en", strength: 2 })
+        .cursor();
+      for await (const row of cursor) {
+        res.write(rosterRowToCsvLine(row) + "\r\n");
+      }
+      res.end();
     } catch (err) {
       next(err);
     }
@@ -1010,7 +1009,7 @@ router.post("/event/:eventId/check-in", checkInLimiter, protect, async (req, res
     }
 
     const registration = await Registration.findOne({
-      _id: registrationId,
+      _id: new mongoose.Types.ObjectId(registrationId),
       event: event._id,
     }).populate("participant", "name email");
     if (!registration) {
@@ -1137,7 +1136,7 @@ router.post(
         });
       }
 
-      const existingUser = await User.findOne({ email }).select("name email");
+      const existingUser = await User.findOne({ email: { $eq: email } }).select("name email");
       event.checkInVolunteers.push({
         user: existingUser?._id || null,
         email,
@@ -1196,7 +1195,7 @@ router.get(
   authorize("organizer", "admin"),
   async (req, res, next) => {
     try {
-      const event = await Event.findById(req.params.eventId);
+      const event = await Event.findById(new mongoose.Types.ObjectId(req.params.eventId));
       if (!event) {
         return next(new AppError("Event not found.", 404));
       }
@@ -1267,7 +1266,7 @@ router.get(
   authorize("organizer", "admin"),
   async (req, res, next) => {
     try {
-      const event = await Event.findById(req.params.eventId);
+      const event = await Event.findById(new mongoose.Types.ObjectId(req.params.eventId));
       if (!event) {
         return next(new AppError("Event not found.", 404));
       }
