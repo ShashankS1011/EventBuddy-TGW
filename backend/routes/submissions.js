@@ -9,6 +9,7 @@ const Track = require("../models/Track");
 const Round = require("../models/Round");
 const { protect, authorize } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
+const { parsePaginationParam } = require("../utils/pagination");
 const {
   DEFAULT_LIST_PAGE_SIZE,
   MAX_LIST_PAGE_SIZE,
@@ -813,30 +814,68 @@ router.post(
   }
 );
 
+const DEFAULT_SUBMISSIONS_PAGE_SIZE = 10;
+const MAX_SUBMISSIONS_PAGE_SIZE = 50;
+
+function mySubmissionsFilter(user) {
+  const cleanEmail =
+    typeof user?.email === "string" ? user.email.trim().toLowerCase() : "";
+  return {
+    $or: [
+      { participant: user._id },
+      ...(cleanEmail ? [{ "teamMembers.email": cleanEmail }] : []),
+    ],
+  };
+}
+
 // @route   GET /api/submissions/my-submissions
-// @desc    List all submissions by the logged-in participant (including as team member)
+// @desc    List paginated submissions by the logged-in participant (lead or team member)
 router.get(
   "/my-submissions",
   protect,
   authorize("participant"),
   async (req, res, next) => {
     try {
-      const submissions = await Submission.find({
-        $or: [
-          { participant: req.user._id },
-          { "teamMembers.email": req.user.email.toLowerCase() }
-        ]
-      })
-        .populate({
-          path: "event",
-          select: "title category status eventStart eventEnd",
-        })
-        .populate("track", "name")
-        .sort({ submittedAt: -1 });
+      const pageParam = parsePaginationParam(req.query.page, "Page", {
+        defaultValue: 1,
+      });
+      if (pageParam.error) return next(new AppError(pageParam.error, 400));
+
+      const limitParam = parsePaginationParam(req.query.limit, "Limit", {
+        defaultValue: DEFAULT_SUBMISSIONS_PAGE_SIZE,
+        max: MAX_SUBMISSIONS_PAGE_SIZE,
+      });
+      if (limitParam.error) return next(new AppError(limitParam.error, 400));
+
+      const page = pageParam.value;
+      const limit = limitParam.value;
+      const skip = (page - 1) * limit;
+      const filter = mySubmissionsFilter(req.user);
+
+      const [totalCount, submissions] = await Promise.all([
+        Submission.countDocuments(filter),
+        Submission.find(filter)
+          .populate({
+            path: "event",
+            select: "title category status eventStart eventEnd",
+          })
+          .populate("track", "name")
+          .sort({ submittedAt: -1, _id: -1 })
+          .skip(skip)
+          .limit(limit),
+      ]);
+
+      const totalPages = totalCount === 0 ? 0 : Math.ceil(totalCount / limit);
+      const hasMore = page < totalPages;
 
       res.status(200).json({
         success: true,
         submissions,
+        totalCount,
+        totalPages,
+        currentPage: page,
+        limit,
+        hasMore,
       });
     } catch (err) {
       next(err);
@@ -1322,5 +1361,7 @@ router.get("/event/:eventId/analytics", protect, authorize("organizer", "admin")
 });
 
 module.exports = router;
+module.exports.DEFAULT_SUBMISSIONS_PAGE_SIZE = DEFAULT_SUBMISSIONS_PAGE_SIZE;
+module.exports.MAX_SUBMISSIONS_PAGE_SIZE = MAX_SUBMISSIONS_PAGE_SIZE;
 module.exports.isSubmissionShortlisted = isSubmissionShortlisted;
 module.exports.applySubmissionStatusTransition = applySubmissionStatusTransition;
