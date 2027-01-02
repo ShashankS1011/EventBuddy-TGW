@@ -8,6 +8,7 @@ const jwt = require("jsonwebtoken");
 
 const User = require("../models/User");
 const Community = require("../models/Community");
+const Registration = require("../models/Registration");
 const Poll = require("../models/Poll");
 const { errorHandler } = require("../utils/errorHandler");
 
@@ -35,9 +36,10 @@ describe("Community poll early-close and safe removal (#393)", () => {
     "u-other": { _id: "u-other", name: "Other", role: "participant", email: "o@test.local", isVerified: true },
   };
   const commId = "507f1f77bcf86cd799439001";
+  const eventId = "507f1f77bcf86cd799439002";
   const community = {
     _id: commId,
-    event: { _id: "e-1", status: "published", organizer: "u-org", judges: [] },
+    event: { _id: eventId, status: "published", organizer: "u-org", judges: [] },
     channels: [{ id: "general", name: "general", type: "text" }],
     members: [
       { user: "u-org", role: "organizer" },
@@ -49,6 +51,7 @@ describe("Community poll early-close and safe removal (#393)", () => {
   const originals = {
     userFindById: User.findById,
     communityFindById: Community.findById,
+    registrationFindOne: Registration.findOne,
     pollFindById: Poll.findById,
     pollFindOneAndUpdate: Poll.findOneAndUpdate,
     pollDeleteOne: Poll.deleteOne,
@@ -86,6 +89,7 @@ describe("Community poll early-close and safe removal (#393)", () => {
   before(async () => {
     User.findById = (id) => makeQuery(users[id?.toString()] || null);
     Community.findById = (id) => makeQuery(id?.toString() === commId ? community : null);
+    Registration.findOne = () => makeQuery({ status: "registered" });
     Poll.findById = (id) => makeQuery(pollsById[id?.toString()] || null);
     Poll.findOneAndUpdate = async (filter, update) => {
       const doc = pollsById[String(filter._id)];
@@ -120,6 +124,7 @@ describe("Community poll early-close and safe removal (#393)", () => {
   after(async () => {
     User.findById = originals.userFindById;
     Community.findById = originals.communityFindById;
+    Registration.findOne = originals.registrationFindOne;
     Poll.findById = originals.pollFindById;
     Poll.findOneAndUpdate = originals.pollFindOneAndUpdate;
     Poll.deleteOne = originals.pollDeleteOne;
